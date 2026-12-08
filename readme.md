@@ -105,6 +105,19 @@ $part->getParameters();
 
 A part that is itself `multipart/*` stays one part and returns its raw inner body, which is what the old extension did for a section too.
 
+To read only the messages that arrived since the last run, remember the highest UID together with the folder's UIDVALIDITY:
+
+```php
+$uidValidity = $mailbox->getUidValidity();
+$afterUid = $state['uidValidity'] === $uidValidity ? $state['lastUid'] : 0;
+foreach ($mailbox->getMessages($afterUid) as $message) {
+	// ...
+	$state = ['uidValidity' => $uidValidity, 'lastUid' => $message->getUid()];
+}
+```
+
+UIDs only grow and are never reused, not even after the message is deleted. The guarantee holds as long as UIDVALIDITY stays the same; when the server changes it, start from zero.
+
  <!---->
 
 Getting rid of a message
