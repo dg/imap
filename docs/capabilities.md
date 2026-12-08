@@ -18,7 +18,8 @@ inspect headers, download and decode what matches, delete what was processed –
 - **Authentication**: `LOGIN` with username and password (quoted with proper escaping). Gmail
   works with an app password.
 - **Listing**: `Mailbox::getMessages()` fetches UID + Subject/From/Date of all messages in one
-  round trip. Message bodies are downloaded lazily, on the first call of `countParts()`,
+  round trip, or of those with a UID above a remembered one, `getMessages($afterUid)`, which
+  together with `Mailbox::getUidValidity()` allows reading only new messages. Message bodies are downloaded lazily, on the first call of `countParts()`,
   `getPart()`, `getParts()` or `getContents()` – messages whose headers do not match are never
   downloaded.
 - **MIME**: the body is split into top-level parts; each part decodes its transfer encoding

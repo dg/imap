@@ -102,6 +102,59 @@ test('a failed folder listing is not cached as an empty one', function () {
 });
 
 
+test('getMessages() returns only messages after the given UID', function () {
+	$headers = "Subject: Hello\r\n\r\n";
+	[$connection, $server] = scriptedConnection(implode('', [
+		'* 2 FETCH (UID 7 BODY[HEADER.FIELDS (SUBJECT FROM DATE)] {' . strlen($headers) . "}\r\n$headers)\r\n",
+		'* 3 FETCH (UID 9 BODY[HEADER.FIELDS (SUBJECT FROM DATE)] {' . strlen($headers) . "}\r\n$headers)\r\n",
+		"T1 OK done\r\n",
+	]));
+	$mailbox = new Mailbox('{example.com}', 'user', 'password');
+	Assert::with($mailbox, function () use ($connection) {
+		$this->connection = $connection;
+	});
+
+	$messages = $mailbox->getMessages(6);
+	Assert::same([7, 9], array_map(fn($message) => $message->getUid(), $messages));
+	Assert::same('Hello', $messages[0]->getSubject());
+
+	stream_set_blocking($server, false);
+	Assert::contains('T1 UID FETCH 7:* ', stream_get_contents($server));
+});
+
+
+test('getMessages() ignores the last message that n:* returns when n is above every UID', function () {
+	$headers = "Subject: Old\r\n\r\n";
+	[$connection] = scriptedConnection(implode('', [
+		'* 3 FETCH (UID 9 BODY[HEADER.FIELDS (SUBJECT FROM DATE)] {' . strlen($headers) . "}\r\n$headers)\r\n",
+		"T1 OK done\r\n",
+	]));
+	$mailbox = new Mailbox('{example.com}', 'user', 'password');
+	Assert::with($mailbox, function () use ($connection) {
+		$this->connection = $connection;
+	});
+
+	Assert::same([], $mailbox->getMessages(9));
+});
+
+
+test('SELECT gives the UIDVALIDITY of the folder', function () {
+	[$connection] = scriptedConnection(implode('', [
+		"* 3 EXISTS\r\n",
+		"* OK [UIDVALIDITY 3857529045] UIDs valid\r\n",
+		"* OK [UIDNEXT 10] Predicted next UID\r\n",
+		"T1 OK [READ-WRITE] SELECT completed\r\n",
+	]));
+	$mailbox = new Mailbox('{example.com}', 'user', 'password');
+	Assert::with($mailbox, function () use ($connection) {
+		$this->connection = $connection;
+		$this->uidValidity = $this->select($connection);
+	});
+
+	Assert::same(3857529045, $mailbox->getUidValidity());
+});
+
+
 test('rejects STARTTLS instead of silently connecting in plaintext', function () {
 	Assert::exception(
 		fn() => new Mailbox('{example.com/tls}', 'user', 'password'),

@@ -20,6 +20,9 @@ final class Mailbox
 	/** counts sessions, so a message cannot act on a UID from a previous one */
 	private int $generation = 0;
 
+	/** UIDVALIDITY of the selected folder in the current session */
+	private ?int $uidValidity = null;
+
 
 	/**
 	 * The mailbox specification uses the traditional c-client syntax, e.g. '{imap.gmail.com:993/imap/ssl}'.
@@ -52,30 +55,45 @@ final class Mailbox
 	{
 		$connection = Connection::connect($this->host, $this->port, $this->ssl);
 		$connection->command('LOGIN ' . Connection::quote($this->username) . ' ' . Connection::quote($this->password));
-		$connection->command('SELECT ' . Connection::quote(self::encodeName($this->folder)));
+		$uidValidity = $this->select($connection);
 		$this->close(); // only once the new session stands, so a failure does not cost the old one
 		$this->connection = $connection;
+		$this->uidValidity = $uidValidity;
 		$this->generation++;
 	}
 
 
 	/**
-	 * Fetches all messages from the mailbox; bodies are downloaded lazily.
+	 * Fetches the messages with a UID greater than $afterUid, all of them by default; bodies are downloaded lazily.
+	 * To read only new messages next time, remember the highest UID together with getUidValidity().
 	 * @return list<Message>
 	 * @throws Exception
 	 */
-	public function getMessages(): array
+	public function getMessages(int $afterUid = 0): array
 	{
 		$connection = $this->connectIfNeeded();
 		$res = [];
-		foreach ($connection->command('UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])') as $line) {
+		$from = $afterUid + 1;
+		foreach ($connection->command("UID FETCH $from:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])") as $line) {
 			$parsed = str_starts_with($line, '* ') ? Connection::parseLiteral($line) : null;
-			if ($parsed && preg_match('~\bUID (\d+)~', $parsed[1], $m)) {
+			if ($parsed && preg_match('~\bUID (\d+)~', $parsed[1], $m) && (int) $m[1] > $afterUid) { // n:* always includes the last message, even when n is above its UID
 				$res[] = new Message($this, $this->generation, (int) $m[1], MimeParser::parse($parsed[0])[0]);
 			}
 		}
 
 		return $res;
+	}
+
+
+	/**
+	 * Returns the UIDVALIDITY of the folder. UIDs only grow and are never reused, also across sessions,
+	 * as long as this number stays the same; when it changes, all remembered UIDs are invalid.
+	 * @throws Exception
+	 */
+	public function getUidValidity(): int
+	{
+		$this->connectIfNeeded();
+		return $this->uidValidity ?? throw new \LogicException;
 	}
 
 
@@ -140,6 +158,7 @@ final class Mailbox
 			}
 			$this->connection->disconnect();
 			$this->connection = null;
+			$this->uidValidity = null;
 			$this->folders = null;
 		}
 	}
@@ -205,6 +224,21 @@ final class Mailbox
 		}
 
 		return $this->connection ?? throw new \LogicException;
+	}
+
+
+	/**
+	 * Selects the folder and returns its UIDVALIDITY, which RFC 3501 requires in the response.
+	 */
+	private function select(Connection $connection): int
+	{
+		foreach ($connection->command('SELECT ' . Connection::quote(self::encodeName($this->folder))) as $line) {
+			if (preg_match('~^\* OK \[UIDVALIDITY (\d+)]~i', $line, $m)) {
+				return (int) $m[1];
+			}
+		}
+
+		throw new Exception('The server did not send UIDVALIDITY');
 	}
 
 

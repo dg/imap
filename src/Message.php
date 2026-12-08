@@ -45,6 +45,15 @@ final class Message
 
 
 	/**
+	 * Returns the UID of the message in its folder, 0 for a message created by fromString().
+	 */
+	public function getUid(): int
+	{
+		return $this->uid;
+	}
+
+
+	/**
 	 * Returns the subject of the message, decoded for readability. Malformed input,
 	 * such as a raw 8-bit subject some senders emit, is returned as-is.
 	 */
