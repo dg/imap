@@ -45,6 +45,18 @@ final class Message
 
 
 	/**
+	 * Returns the UID of the message in the folder it was read from, even after it was removed.
+	 * @throws \LogicException  The message is not bound to a mailbox.
+	 */
+	public function getUid(): int
+	{
+		return $this->mailbox
+			? $this->uid
+			: throw new \LogicException('Message is not bound to a mailbox');
+	}
+
+
+	/**
 	 * Returns the subject of the message, decoded for readability. Malformed input,
 	 * such as a raw 8-bit subject some senders emit, is returned as-is.
 	 */
@@ -208,7 +220,7 @@ final class Message
 
 		$mailbox = $this->mailbox ?? throw new \LogicException('Message is not bound to a mailbox');
 		if ($mailbox->getGeneration() !== $this->generation) {
-			throw new Exception('Message comes from an earlier session, its UID is no longer valid');
+			throw new Exception('Message comes from an earlier session, its UID may no longer be valid');
 		}
 
 		return $mailbox;

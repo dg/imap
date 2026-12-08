@@ -6,7 +6,8 @@ the IMAP protocol in pure PHP (TLS socket + own MIME parser) and does not need t
 and `openssl` extensions, which are enabled by default.
 
 The guiding principle: cover the common "robot mailbox" workflow – connect, list messages,
-inspect headers, download and decode what matches, delete what was processed – and nothing more.
+inspect headers, download and decode what matches, then delete what was processed or remember
+where it ended – and nothing more.
 
 
 ## What it does
@@ -21,6 +22,9 @@ inspect headers, download and decode what matches, delete what was processed –
   round trip. Message bodies are downloaded lazily, on the first call of `countParts()`,
   `getPart()`, `getParts()`, `getContents()` or `getSource()` – messages whose headers do not
   match are never downloaded.
+- **Reading only new messages**: `Mailbox::getMessages(afterUid: $uid)` lists just the messages
+  with a UID above the given one. The caller remembers the highest `Message::getUid()` together
+  with `Mailbox::getUidValidity()`, and starts from zero when the latter changes.
 - **Keeping the original**: `Message::getSource()` returns the raw message, headers included,
   ready to be saved as an `.eml` file.
 - **MIME**: the body is split into top-level parts; each part decodes its transfer encoding
@@ -49,8 +53,8 @@ inspect headers, download and decode what matches, delete what was processed –
 - **Folders**: `Mailbox::getFolders()` lists them with their attributes. Names are UTF-8 in
   both directions; the modified UTF-7 of the wire is converted at the edge.
 - **Offline processing**: `Message::fromString()` creates a detached message from a raw
-  RFC 5322 string (an `.eml` file). Everything except the removal operations works on it,
-  which makes code that processes messages testable without a server.
+  RFC 5322 string (an `.eml` file). Everything except the removal operations and `getUid()`
+  works on it, which makes code that processes messages testable without a server.
 
 
 ## What it does not do
@@ -80,8 +84,9 @@ Known assumptions, fine on Gmail and mainstream servers:
   answers OK with no data, which RFC 3501 requires and Gmail was verified to do.
 - A `Message` is only usable within the session that produced it. After the mailbox was closed,
   or reconnected, acting on one throws `DG\Imap\Exception` rather than silently opening a new
-  session, because a UID means nothing outside the session it came from. A message that was
-  already deleted or moved throws `LogicException`. Data downloaded before that stays readable.
+  session, because in a new one the UID may belong to a different message unless UIDVALIDITY
+  stayed the same. A message that was already deleted or moved throws `LogicException`. Data
+  downloaded before that stays readable, and so does the UID.
 - Calling `connect()` again replaces the session, but only once the new one is logged in and
   the folder selected. A connection or authentication failure therefore leaves the session you
   had untouched, instead of taking it down on the way to a server that turned out unreachable.
@@ -94,4 +99,4 @@ Known assumptions, fine on Gmail and mainstream servers:
   ever becomes a problem.
 - **STARTTLS**, if a server without implicit TLS ever needs to be supported.
 - **Search and flags API** (`SEARCH`, `\Seen`, ...), if a workflow other than
-  "process and delete" appears.
+  "process and delete" or "read what is new" appears.

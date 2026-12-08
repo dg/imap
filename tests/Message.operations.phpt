@@ -136,7 +136,7 @@ test('after the mailbox is closed the message is unusable and nothing reconnects
 });
 
 
-test('a message from an earlier session is rejected, its UID means nothing anymore', function () {
+test('a message from an earlier session is rejected, its UID may no longer be valid', function () {
 	[$message, $mailbox] = scriptedMessage('MOVE UIDPLUS', '');
 	Assert::with($mailbox, function () {
 		$this->generation++; // as if a new connect() had happened
@@ -190,6 +190,25 @@ test('a message that is no longer in the mailbox cannot be worked with', functio
 	foreach ([fn() => $message->delete(), fn() => $message->trash(), fn() => $message->moveTo('X')] as $operation) {
 		Assert::exception($operation, LogicException::class, 'Message is no longer in the mailbox');
 	}
+});
+
+
+test('getUid() stays readable after the message was removed and the mailbox closed', function () {
+	[$message, $mailbox] = scriptedMessage('MOVE UIDPLUS', "T2 OK MOVE\r\nT3 OK LOGOUT\r\n");
+	$message->moveTo('Jinam');
+	Assert::same(42, $message->getUid());
+
+	$mailbox->close();
+	Assert::same(42, $message->getUid());
+});
+
+
+test('a detached .eml message has no UID', function () {
+	Assert::exception(
+		fn() => Message::fromString("Subject: X\r\n\r\nbody")->getUid(),
+		LogicException::class,
+		'Message is not bound to a mailbox',
+	);
 });
 
 

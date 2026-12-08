@@ -111,6 +111,22 @@ To keep the whole message, headers and attachments included, save its source:
 file_put_contents('message.eml', $message->getSource());
 ```
 
+To read only the messages that arrived since the last run, remember the highest UID together with the folder's UIDVALIDITY:
+
+```php
+$uidValidity = $mailbox->getUidValidity();
+$lastUid = ($state['uidValidity'] ?? null) === $uidValidity ? $state['lastUid'] : 0;
+
+foreach ($mailbox->getMessages(afterUid: $lastUid) as $message) {
+	// ...
+	$lastUid = max($lastUid, $message->getUid());
+}
+
+$state = ['uidValidity' => $uidValidity, 'lastUid' => $lastUid];   // store it for the next run
+```
+
+UIDs only grow and are never reused, not even after the message is deleted. The guarantee holds as long as UIDVALIDITY stays the same; when the server changes it, start from zero.
+
  <!---->
 
 Getting rid of a message
@@ -143,7 +159,7 @@ Two details worth knowing. Removal happens immediately, not at some later `close
 Testing without a server
 ========================
 
-Point `Message::fromString()` at a raw message and everything except the removal operations works on it:
+Point `Message::fromString()` at a raw message and everything except the removal operations and `getUid()` works on it:
 
 ```php
 $message = DG\Imap\Message::fromString(file_get_contents('tests/invoice.eml'));
@@ -171,7 +187,7 @@ try {
 }
 ```
 
-Mistakes in your own code raise `LogicException` instead, so they surface in development rather than being swallowed by a `catch` in production: acting on a message that has already been removed, or on a detached one created by `fromString()`. Acting on a message whose session was closed or replaced in the meantime throws `DG\Imap\Exception`: identifiers are only meaningful inside the session that produced them, and the library will not quietly open a new one behind your back to make an old identifier work again.
+Mistakes in your own code raise `LogicException` instead, so they surface in development rather than being swallowed by a `catch` in production: acting on a message that has already been removed, or on a detached one created by `fromString()`. Acting on a message whose session was closed or replaced in the meantime throws `DG\Imap\Exception`: identifiers are only guaranteed inside the session that produced them, and the library will not quietly open a new one behind your back to make an old identifier work again.
 
  <!---->
 
