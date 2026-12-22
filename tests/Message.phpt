@@ -69,6 +69,36 @@ test('getContents returns raw first part of a multipart message', function () {
 });
 
 
+test('getSource returns the message untouched, headers included', function () {
+	$source = buildDeliveryMessage();
+	Assert::same($source, Message::fromString($source)->getSource());
+});
+
+
+test('getSource fetches the message from the server and stays readable after its removal', function () {
+	$source = "Subject: Hello\r\nX-Custom: 1\r\n\r\nbody";
+	[$connection] = scriptedConnection(implode('', [
+		"* 1 FETCH (UID 7 BODY[HEADER.FIELDS (SUBJECT FROM DATE)] {18}\r\nSubject: Hello\r\n\r\n)\r\n",
+		"T1 OK done\r\n",
+		'* 1 FETCH (UID 7 BODY[] {' . strlen($source) . "}\r\n$source)\r\n",
+		"T2 OK done\r\n",
+		"* CAPABILITY IMAP4rev1 MOVE\r\n",
+		"T3 OK done\r\n",
+		"T4 OK moved\r\n",
+	]));
+	$mailbox = new DG\Imap\Mailbox('{example.com}', 'user', 'password');
+	Assert::with($mailbox, function () use ($connection) {
+		$this->connection = $connection;
+	});
+
+	[$message] = $mailbox->getMessages();
+	Assert::same($source, $message->getSource());
+	$message->moveTo('Archive');
+	Assert::same($source, $message->getSource());
+	Assert::same('body', $message->getContents());
+});
+
+
 test('keeps nested multipart as a single part with raw contents', function () {
 	$pdf = base64_encode('%PDF-fake');
 	$message = Message::fromString(crlf(<<<XX

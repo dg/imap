@@ -10,7 +10,8 @@ use function count;
  */
 final class Message
 {
-	private ?string $body = null;
+	/** raw message including its headers */
+	private ?string $source = null;
 
 	/** @var ?list<string>  raw top-level MIME parts */
 	private ?array $parts = null;
@@ -37,9 +38,8 @@ final class Message
 	 */
 	public static function fromString(string $raw): self
 	{
-		[$headers, $body] = MimeParser::parse($raw);
-		$message = new self(null, 0, 0, $headers);
-		$message->processBody($body);
+		$message = new self(null, 0, 0, []);
+		$message->processSource($raw);
 		return $message;
 	}
 
@@ -84,9 +84,18 @@ final class Message
 	public function getContents(): string
 	{
 		$this->fetchBody();
-		return $this->parts
-			? MimeParser::parse($this->parts[0])[1]
-			: ($this->body ?? '');
+		return MimeParser::parse($this->parts[0] ?? $this->source ?? '')[1];
+	}
+
+
+	/**
+	 * Returns the whole message as it came from the server, headers included. Saved to a file
+	 * it makes an .eml that fromString() reads back.
+	 */
+	public function getSource(): string
+	{
+		$this->fetchBody();
+		return $this->source ?? '';
 	}
 
 
@@ -220,9 +229,7 @@ final class Message
 		foreach ($connection->command("UID FETCH {$this->uid} (BODY.PEEK[])") as $line) {
 			$parsed = str_starts_with($line, '* ') ? Connection::parseLiteral($line) : null;
 			if ($parsed) {
-				[$headers, $body] = MimeParser::parse($parsed[0]);
-				$this->headers += $headers;
-				$this->processBody($body);
+				$this->processSource($parsed[0]);
 				return;
 			}
 		}
@@ -231,13 +238,15 @@ final class Message
 	}
 
 
-	private function processBody(string $body): void
+	private function processSource(string $source): void
 	{
+		[$headers, $body] = MimeParser::parse($source);
+		$this->headers += $headers;
 		[$type, $params] = MimeParser::parseHeaderValue($this->headers['content-type'] ?? '');
 		$boundary = $params['BOUNDARY'] ?? null;
 		$this->parts = str_starts_with($type, 'multipart/') && $boundary !== null && $boundary !== ''
 			? MimeParser::splitMultipart($body, $boundary)
 			: [];
-		$this->body = $body;
+		$this->source = $source;
 	}
 }

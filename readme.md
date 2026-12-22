@@ -105,6 +105,12 @@ $part->getParameters();
 
 A part that is itself `multipart/*` stays one part and returns its raw inner body, which is what the old extension did for a section too.
 
+To keep the whole message, headers and attachments included, save its source:
+
+```php
+file_put_contents('message.eml', $message->getSource());
+```
+
  <!---->
 
 Getting rid of a message

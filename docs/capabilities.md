@@ -19,8 +19,10 @@ inspect headers, download and decode what matches, delete what was processed –
   works with an app password.
 - **Listing**: `Mailbox::getMessages()` fetches UID + Subject/From/Date of all messages in one
   round trip. Message bodies are downloaded lazily, on the first call of `countParts()`,
-  `getPart()`, `getParts()` or `getContents()` – messages whose headers do not match are never
-  downloaded.
+  `getPart()`, `getParts()`, `getContents()` or `getSource()` – messages whose headers do not
+  match are never downloaded.
+- **Keeping the original**: `Message::getSource()` returns the raw message, headers included,
+  ready to be saved as an `.eml` file.
 - **MIME**: the body is split into top-level parts; each part decodes its transfer encoding
   (quoted-printable, base64) and text parts convert their declared charset to UTF-8. Subject
   and From decode encoded-words (`=?utf-8?B?...?=`), including multi-chunk ones.
