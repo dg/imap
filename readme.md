@@ -53,6 +53,13 @@ Requires PHP 8.1 or later and the `iconv`, `mbstring` and `openssl` extensions, 
 
  <!---->
 
+Supported Versions
+==================
+
+Version **2.1** is supported. Versions 2.0 and older have reached their end of support and receive no further fixes.
+
+ <!---->
+
 Connecting
 ==========
 
