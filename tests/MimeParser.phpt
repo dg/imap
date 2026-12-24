@@ -38,6 +38,17 @@ test('tolerates LF line endings and missing body', function () {
 });
 
 
+test('unfolds headers', function () {
+	$unfold = fn(string $value): string => MimeParser::parse("X: $value\r\n\r\nbody")[0]['x'];
+	Assert::same('a b', $unfold("a  \t\r\n\t b"));
+	Assert::same('a b', $unfold("a\r\n \r\n\t\r\n b"));
+	Assert::same('a b', $unfold("a\n \n b"));
+	Assert::same('a  b c  d e', $unfold("a  b\r\n  c  d\r\n  e"));
+	Assert::same('a', $unfold("\r\n a\r\n "));
+	Assert::same('a b', $unfold("a\r\n \r\f b"));
+});
+
+
 test('parses header value with parameters', function () {
 	[$value, $params] = MimeParser::parseHeaderValue('multipart/mixed; boundary="----MIME delimiter for sendEmail-139736.539990739"');
 	Assert::same('multipart/mixed', $value);

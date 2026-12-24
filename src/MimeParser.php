@@ -20,7 +20,8 @@ final class MimeParser
 		$headers = [];
 		foreach (preg_split('~\r?\n(?![ \t])~', $split[0]) ?: [] as $field) {
 			if (preg_match('~^([\w-]+):\s*(.*)$~sD', $field, $m)) {
-				$headers[strtolower($m[1])] ??= trim(preg_replace('~\s*\r?\n[ \t]+~', ' ', $m[2]));
+				// (?<!\s) prevents quadratic time on a long run of spaces
+				$headers[strtolower($m[1])] ??= trim(preg_replace('~(?<!\s)[^\S\n]*+\n\s*+~', ' ', $m[2]));
 			}
 		}
 
