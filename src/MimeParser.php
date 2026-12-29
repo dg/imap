@@ -2,6 +2,8 @@
 
 namespace DG\Imap;
 
+use function strlen;
+
 
 /**
  * Minimal parser of RFC 5322 messages and MIME multipart bodies.
@@ -54,7 +56,19 @@ final class MimeParser
 	 */
 	public static function splitMultipart(string $body, string $boundary): array
 	{
-		$chunks = preg_split('~\r?\n--' . preg_quote($boundary, '~') . '(?=--|[ \t]*\r?\n|\z)~', "\n" . $body) ?: [];
+		$body = "\n" . $body;
+		$delimiter = "\n--" . $boundary; // may be too long for a regular expression
+		$chunks = [];
+		$start = $offset = 0;
+		while (($pos = strpos($body, $delimiter, $offset)) !== false) {
+			$offset = $pos + strlen($delimiter);
+			if (preg_match('~--|[ \t]*\r?\n|\z~A', $body, offset: $offset)) {
+				$chunks[] = preg_replace('~\r\z~', '', substr($body, $start, $pos - $start));
+				$start = $offset;
+			}
+		}
+
+		$chunks[] = substr($body, $start);
 		array_shift($chunks); // preamble
 		$parts = [];
 		foreach ($chunks as $chunk) {

@@ -24,3 +24,10 @@ test('run of spaces after a fold longer than the PCRE limits', function () {
 	[$headers] = MimeParser::parse("Subject: a\r\n" . str_repeat(' ', 2_000_000) . "b\r\n\r\nbody");
 	Assert::same('a b', $headers['subject']);
 });
+
+
+test('boundary longer than the PCRE limits', function () {
+	$boundary = str_repeat('x', 100_000);
+	$parts = MimeParser::splitMultipart("--$boundary\r\nfirst\r\n--$boundary\r\nsecond\r\n--$boundary--", $boundary);
+	Assert::same(['first', 'second'], $parts);
+});
