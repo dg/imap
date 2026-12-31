@@ -1,6 +1,6 @@
 <?php declare(strict_types=1);
 
-use DG\Imap\{Connection, Mailbox, Message};
+use DG\Imap\Message;
 use Tester\Assert;
 
 require __DIR__ . '/bootstrap.php';
@@ -10,20 +10,7 @@ require __DIR__ . '/bootstrap.php';
 // so the test can read what the client sent and check the exact wording of the commands.
 function scriptedMessage(string $capabilities, string $script): array
 {
-	static $servers = [];
-
-	[$client, $server] = stream_socket_pair(
-		DIRECTORY_SEPARATOR === '\\' ? STREAM_PF_INET : STREAM_PF_UNIX,
-		STREAM_SOCK_STREAM,
-		STREAM_IPPROTO_IP,
-	);
-	$servers[] = $server;
-	fwrite($server, "* OK ready\r\n* CAPABILITY IMAP4rev1 $capabilities\r\nT1 OK CAPABILITY\r\n" . $script);
-
-	$mailbox = new Mailbox('{example.com/ssl}', 'user', 'pass');
-	Assert::with($mailbox, function () use ($client) {
-		$this->connection = Connection::fromStream($client);
-	});
+	[$mailbox, $server] = scriptedMailbox("* CAPABILITY IMAP4rev1 $capabilities\r\nT1 OK CAPABILITY\r\n" . $script);
 
 	// asks for the capabilities up front (command T1), so that the order of the following
 	// commands does not depend on when the library asks for them
@@ -34,13 +21,103 @@ function scriptedMessage(string $capabilities, string $script): array
 }
 
 
-/** Reads what the client sent to the server. */
-function sentCommands($server): array
-{
-	stream_set_blocking($server, false);
-	$data = stream_get_contents($server) ?: '';
-	return preg_split('~\r\n~', trim($data), -1, PREG_SPLIT_NO_EMPTY);
-}
+test('flag changes are additive or subtractive and every read asks for the exact UID', function () {
+	[$message, , $server] = scriptedMessage('UIDPLUS', implode("\r\n", [
+		'* 7 FETCH (UID 42 FLAGS ())',
+		'T2 OK FETCH',
+		'* 7 FETCH (UID 42 FLAGS (\Seen))',
+		'T3 OK STORE',
+		'* 42 FETCH (UID 420 FLAGS (\Deleted))',
+		'* 7 fetch (flags (\SEEN $Label1 \fLaGgEd) uid 42)',
+		'* 5 FETCH (FLAGS (UID 42 \Deleted) UID 23)',
+		'T4 OK FETCH',
+		'T5 OK STORE',
+		'T6 OK STORE',
+		'* 7 FETCH (UID 42 FLAGS ($Label1 \Seen \Flagged))',
+		'* 7 FETCH (UID 42 FLAGS ($Label1 \Seen \DELETED)) ',
+		'T7 OK FETCH',
+		'T8 OK STORE',
+		'',
+	]));
+
+	Assert::same([], $message->getFlags());
+	$message->addFlag('\FLAGGED');
+	Assert::same(['\Seen', '$Label1', '\Flagged'], $message->getFlags());
+	$message->removeFlag('\Flagged');
+	$message->addFlag('\deleted');
+	Assert::same(['$Label1', '\Seen', '\Deleted'], $message->getFlags());
+	$message->removeFlag('\Deleted');
+	Assert::same([
+		'T1 CAPABILITY',
+		'T2 UID FETCH 42 (UID FLAGS)',
+		'T3 UID STORE 42 +FLAGS.SILENT (\Flagged)',
+		'T4 UID FETCH 42 (UID FLAGS)',
+		'T5 UID STORE 42 -FLAGS.SILENT (\Flagged)',
+		'T6 UID STORE 42 +FLAGS.SILENT (\Deleted)',
+		'T7 UID FETCH 42 (UID FLAGS)',
+		'T8 UID STORE 42 -FLAGS.SILENT (\Deleted)',
+	], sentCommands($server));
+});
+
+
+test('STORE can succeed even when the UID is gone', function () {
+	[$message, , $server] = scriptedMessage('', "T2 OK STORE\r\n* 42 FETCH (UID 421 FLAGS (\\Deleted))\r\nT3 OK FETCH\r\n");
+	$message->addFlag('\Deleted');
+	Assert::exception(fn() => $message->getFlags(), DG\Imap\Exception::class, 'The server did not return UID 42');
+	Assert::same(['T1 CAPABILITY', 'T2 UID STORE 42 +FLAGS.SILENT (\Deleted)', 'T3 UID FETCH 42 (UID FLAGS)'], sentCommands($server));
+});
+
+
+test('missing or malformed flags are not an empty flag list', function () {
+	foreach (['', ' FLAGS NIL', ' FLAGS (\Seen *)', ' FLAGS (\)', ' FLAGS (\Deleted', ' FLAGS () FLAGS (\Deleted)'] as $attributes) {
+		[$message] = scriptedMessage('', "* 1 FETCH (UID 42$attributes)\r\nT2 OK FETCH\r\n");
+		Assert::exception(fn() => $message->getFlags(), DG\Imap\Exception::class, 'Invalid FLAGS response for UID 42');
+	}
+});
+
+
+test('unsupported flags are rejected before I/O and server failures propagate', function () {
+	[$message, , $server] = scriptedMessage('', "T2 NO read-only\r\nT3 BAD invalid\r\nT4 NO denied\r\n");
+	foreach (['', '\Seen', 'Flagged', '\Flagged \Deleted', "\\Deleted)\r\nEXPUNGE"] as $flag) {
+		Assert::exception(fn() => $message->addFlag($flag), ValueError::class);
+		Assert::exception(fn() => $message->removeFlag($flag), ValueError::class);
+	}
+
+	Assert::exception(fn() => $message->addFlag('\Deleted'), DG\Imap\Exception::class, 'Command failed: NO read-only');
+	Assert::exception(fn() => $message->removeFlag('\Flagged'), DG\Imap\Exception::class, 'Command failed: BAD invalid');
+	Assert::exception(fn() => $message->getFlags(), DG\Imap\Exception::class, 'Command failed: NO denied');
+	Assert::same([
+		'T1 CAPABILITY',
+		'T2 UID STORE 42 +FLAGS.SILENT (\Deleted)',
+		'T3 UID STORE 42 -FLAGS.SILENT (\Flagged)',
+		'T4 UID FETCH 42 (UID FLAGS)',
+	], sentCommands($server));
+});
+
+
+test('flag operations require a live message from this session', function () {
+	[$closed, $mailbox] = scriptedMessage('', "T2 OK LOGOUT\r\n");
+	$mailbox->close();
+	[$stale, $mailbox, $server] = scriptedMessage('', '');
+	Assert::with($mailbox, function () {
+		$this->generation++;
+	});
+	[$removed] = scriptedMessage('MOVE', "T2 OK MOVE\r\n");
+	$removed->moveTo('Other');
+
+	foreach ([
+		fn($message) => $message->getFlags(),
+		fn($message) => $message->addFlag('\Deleted'),
+		fn($message) => $message->removeFlag('\Flagged'),
+	] as $operation) {
+		Assert::exception(fn() => $operation(Message::fromString('')), LogicException::class);
+		Assert::exception(fn() => $operation($removed), LogicException::class);
+		Assert::exception(fn() => $operation($closed), DG\Imap\Exception::class, 'The mailbox is closed');
+		Assert::exception(fn() => $operation($stale), DG\Imap\Exception::class, 'Message comes from an earlier session%a%');
+	}
+
+	Assert::same(['T1 CAPABILITY'], sentCommands($server));
+});
 
 
 test('delete() removes this message alone and immediately when the server supports UIDPLUS', function () {

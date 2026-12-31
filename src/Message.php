@@ -34,7 +34,7 @@ final class Message
 
 	/**
 	 * Creates a message from a raw RFC 5322 string, e.g. the contents of an .eml file.
-	 * Such a message is not bound to a mailbox and cannot be deleted.
+	 * Such a message has no UID and cannot be flagged, deleted or moved.
 	 */
 	public static function fromString(string $raw): self
 	{
@@ -108,6 +108,35 @@ final class Message
 	{
 		$this->fetchBody();
 		return $this->source ?? '';
+	}
+
+
+	/**
+	 * Fetches the current flags from the server, including keywords.
+	 * @return list<string>
+	 * @throws Exception  The server did not return flags for this UID.
+	 */
+	public function getFlags(): array
+	{
+		return $this->requireMailbox()->getMessageFlags($this->uid);
+	}
+
+
+	/**
+	 * Adds \Flagged or \Deleted without expunging. Use getFlags() to verify the change.
+	 */
+	public function addFlag(string $flag): void
+	{
+		$this->requireMailbox()->setMessageFlag($this->uid, $flag, add: true);
+	}
+
+
+	/**
+	 * Clears \Flagged or \Deleted, leaving all other flags alone.
+	 */
+	public function removeFlag(string $flag): void
+	{
+		$this->requireMailbox()->setMessageFlag($this->uid, $flag, add: false);
 	}
 
 

@@ -8,6 +8,8 @@ namespace DG\Imap;
  */
 final class Mailbox
 {
+	private const FetchBatchSize = 100;
+
 	private ?Connection $connection = null;
 	private readonly string $host;
 	private readonly int $port;
@@ -71,17 +73,42 @@ final class Mailbox
 	 */
 	public function getMessages(int $afterUid = 0): array
 	{
-		$connection = $this->connectIfNeeded();
-		$res = [];
-		$from = $afterUid + 1;
-		foreach ($connection->command("UID FETCH $from:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])") as $line) {
-			$parsed = str_starts_with($line, '* ') ? Connection::parseLiteral($line) : null;
-			// n:* always includes the last message, even when n is above its UID
-			if ($parsed && preg_match('~\bUID (\d+)~', $parsed[1], $m) && (int) $m[1] > $afterUid) {
-				$res[] = new Message($this, $this->generation, (int) $m[1], MimeParser::parse($parsed[0])[0]);
+		$this->connectIfNeeded();
+		return $this->fetchMessages($afterUid);
+	}
+
+
+	/**
+	 * Lists messages without \Flagged, including those already seen or marked for deletion.
+	 * @return list<Message>
+	 * @throws Exception
+	 */
+	public function getUnflaggedMessages(): array
+	{
+		$uids = null;
+		foreach ($this->connectIfNeeded()->command('UID SEARCH UNFLAGGED') as $line) {
+			if (!preg_match('~^\* SEARCH\b~i', $line)) {
+				continue;
+			}
+
+			if ($uids !== null || !preg_match('~^\* SEARCH(?: (.+))?\r\n$~iD', $line, $m)) {
+				throw new Exception('Invalid SEARCH response');
+			}
+
+			$uids = [];
+			foreach (isset($m[1]) ? explode(' ', $m[1]) : [] as $uid) {
+				$uids[self::parseUid($uid)] = true;
 			}
 		}
 
+		if ($uids === null) {
+			throw new Exception('The server did not send a SEARCH response');
+		}
+
+		$res = [];
+		foreach (array_chunk($uids, self::FetchBatchSize, true) as $batch) {
+			array_push($res, ...$this->fetchMessages(uids: $batch));
+		}
 		return $res;
 	}
 
@@ -166,13 +193,59 @@ final class Mailbox
 
 
 	/**
+	 * Reads the current flags, even if a previous STORE succeeded.
+	 * @return list<string>
+	 * @internal
+	 */
+	public function getMessageFlags(int $uid): array
+	{
+		$flags = null;
+		foreach ($this->getConnection()->command("UID FETCH $uid (UID FLAGS)") as $line) {
+			if (self::fetchUid($line) !== $uid) {
+				continue;
+			}
+
+			if (preg_match_all('~[ (]FLAGS \(([^()]*)\)(?= |\) *\r\n$)~iD', $line, $m) !== 1) {
+				throw new Exception("Invalid FLAGS response for UID $uid");
+			}
+
+			$flags = $m[1][0] === '' ? [] : explode(' ', $m[1][0]);
+			foreach ($flags as $i => $flag) {
+				// A system flag is a backslash followed by an IMAP atom. Keywords are bare atoms.
+				if (!preg_match('~^\\\\?[^\x00-\x20\x7f-\xff(){%*"\\\\\]]+$~D', $flag)) {
+					throw new Exception("Invalid FLAGS response for UID $uid");
+				}
+
+				if (str_starts_with($flag, '\\')) {
+					$flags[$i] = '\\' . ucfirst(strtolower(substr($flag, 1)));
+				}
+			}
+		}
+
+		return $flags ?? throw new Exception("The server did not return UID $uid");
+	}
+
+
+	/** @internal */
+	public function setMessageFlag(int $uid, string $flag, bool $add): void
+	{
+		$flag = match (strtolower($flag)) {
+			'\flagged' => '\Flagged',
+			'\deleted' => '\Deleted',
+			default => throw new \ValueError('Expected \Flagged or \Deleted'),
+		};
+		$sign = $add ? '+' : '-';
+		$this->getConnection()->command("UID STORE $uid {$sign}FLAGS.SILENT ($flag)");
+	}
+
+
+	/**
 	 * Permanently removes the message from the mailbox.
 	 * @internal
 	 */
 	public function deleteMessage(int $uid): void
 	{
-		$connection = $this->getConnection();
-		$connection->command("UID STORE $uid +FLAGS.SILENT (\\Deleted)");
+		$this->setMessageFlag($uid, '\Deleted', add: true);
 		$this->expunge($uid);
 	}
 
@@ -189,8 +262,7 @@ final class Mailbox
 			$connection->command("UID MOVE $uid $target");
 		} else {
 			$connection->command("UID COPY $uid $target");
-			$connection->command("UID STORE $uid +FLAGS.SILENT (\\Deleted)");
-			$this->expunge($uid);
+			$this->deleteMessage($uid);
 		}
 	}
 
@@ -225,6 +297,53 @@ final class Mailbox
 		}
 
 		return $this->connection ?? throw new \LogicException;
+	}
+
+
+	/**
+	 * @param  ?array<int, true>  $uids  restrict the fetch to these search hits
+	 * @return list<Message>
+	 */
+	private function fetchMessages(int $afterUid = 0, ?array $uids = null): array
+	{
+		$set = $uids === null ? ($afterUid + 1) . ':*' : implode(',', array_keys($uids));
+		$res = [];
+		foreach ($this->getConnection()->command("UID FETCH $set (UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])") as $line) {
+			$parsed = Connection::parseLiteral($line);
+			if (!$parsed || !str_contains(strtoupper($parsed[1]), 'BODY[HEADER.FIELDS ')) {
+				continue;
+			}
+
+			$uid = self::fetchUid($parsed[1]);
+			// n:* always includes the last message, even when n is above its UID
+			if ($uid !== null && $uid > $afterUid && ($uids === null || isset($uids[$uid]))) {
+				$res[$uid] = new Message($this, $this->generation, $uid, MimeParser::parse($parsed[0])[0]);
+			}
+		}
+
+		return array_values($res);
+	}
+
+
+	/** Looks only at FETCH attributes, never at a sequence number or keywords inside FLAGS. */
+	private static function fetchUid(string $line): ?int
+	{
+		if (!preg_match('~^\* [1-9]\d* FETCH \((.*)\) *\r\n$~iD', $line, $m)) {
+			return null;
+		}
+
+		$attributes = preg_replace('~\([^()]*\)~', '', $m[1]);
+		return preg_match('~(?:^| )UID (\d+)(?= |$)~i', $attributes, $m) ? self::parseUid($m[1]) : null;
+	}
+
+
+	private static function parseUid(string $value): int
+	{
+		if (!preg_match('~^[1-9]\d{0,9}$~D', $value) || $value > 4_294_967_295 || $value > PHP_INT_MAX) {
+			throw new Exception('Invalid UID in server response');
+		}
+
+		return (int) $value;
 	}
 
 
