@@ -1,32 +1,8 @@
 <?php declare(strict_types=1);
 
-use DG\Imap\{Connection, Mailbox};
 use Tester\Assert;
 
 require __DIR__ . '/bootstrap.php';
-
-
-// Builds a mailbox talking to a scripted server instead of the network. The server ends are
-// kept in a static registry, otherwise GC collects them and the socket closes.
-function scriptedMailbox(string $script): array
-{
-	static $servers = [];
-
-	[$client, $server] = stream_socket_pair(
-		DIRECTORY_SEPARATOR === '\\' ? STREAM_PF_INET : STREAM_PF_UNIX,
-		STREAM_SOCK_STREAM,
-		STREAM_IPPROTO_IP,
-	);
-	$servers[] = $server;
-	// connect() is bypassed, the connection is handed to the mailbox directly, so the dialogue starts with the greeting
-	fwrite($server, "* OK ready\r\n" . $script);
-
-	$mailbox = new Mailbox('{example.com/ssl}', 'user', 'pass');
-	Assert::with($mailbox, function () use ($client) {
-		$this->connection = Connection::fromStream($client);
-	});
-	return [$mailbox, $server];
-}
 
 
 const ListResponse = '* LIST (\HasNoChildren) "/" "INBOX"

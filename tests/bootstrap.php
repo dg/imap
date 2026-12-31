@@ -32,3 +32,24 @@ function scriptedConnection(string $script): array
 	fwrite($server, "* OK server ready\r\n" . $script);
 	return [DG\Imap\Connection::fromStream($client), $server];
 }
+
+
+/** @return array{DG\Imap\Mailbox, resource} */
+function scriptedMailbox(string $script): array
+{
+	[$connection, $server] = scriptedConnection($script);
+	$mailbox = new DG\Imap\Mailbox('{example.com/ssl}', 'user', 'pass');
+	Tester\Assert::with($mailbox, function () use ($connection) {
+		$this->connection = $connection;
+	});
+	return [$mailbox, $server];
+}
+
+
+/** Reads what the client sent to the server. */
+function sentCommands($server): array
+{
+	stream_set_blocking($server, false);
+	$data = stream_get_contents($server) ?: '';
+	return preg_split('~\r\n~', trim($data), -1, PREG_SPLIT_NO_EMPTY);
+}

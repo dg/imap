@@ -10,7 +10,7 @@ IMAP for PHP
 
 The extension was unbundled because the C library underneath it, c-client, has had no release since 2007 and no update at all since 2018. This library speaks IMAP over a socket instead, in plain PHP, and needs nothing but extensions your PHP already has.
 
-It comes from David Grudl, the author of [Nette](https://nette.org), [Latte](https://latte.nette.org) and [Tracy](https://tracy.nette.org). The whole thing is under a thousand lines and reads as if you had written it yourself:
+It comes from David Grudl, the author of [Nette](https://nette.org), [Latte](https://latte.nette.org) and [Tracy](https://tracy.nette.org). The whole thing is about a thousand lines and reads as if you had written it yourself:
 
 ```php
 $mailbox = new DG\Imap\Mailbox('{imap.gmail.com:993/ssl}', $username, $password);
@@ -38,7 +38,7 @@ Why this one
 
 **Your own code becomes testable.** `Message::fromString()` builds a message out of an `.eml` file, so whatever you wrote to process mail can be tested against real captured messages with no server, no network and no fixtures you had to invent.
 
-**Honest about its size.** It connects, lists, reads, and gets rid of messages. No POP3, no NNTP, no `SEARCH`, no IDLE. The boundaries are written down in [docs/capabilities.md](docs/capabilities.md), including what might be added later.
+**Honest about its size.** It connects, lists, reads, flags and gets rid of messages. Search is limited to unflagged messages. No POP3, no NNTP, no IDLE. The boundaries are written down in [docs/capabilities.md](docs/capabilities.md), including what might be added later.
 
  <!---->
 
@@ -136,6 +136,36 @@ UIDs only grow and are never reused, not even after the message is deleted. The 
 
  <!---->
 
+Retrying individual messages
+============================
+
+If one message fails and a later one succeeds, remembering the highest UID skips the failed message next time. In a folder where you can reserve `\Flagged` for completed work, ask for the messages still waiting instead.
+
+```php
+foreach ($mailbox->getUnflaggedMessages() as $message) {
+	if (processMessage($message)) {
+		$message->addFlag('\Flagged');
+	}
+}
+```
+
+The server searches for `UNFLAGGED` regardless of `\Seen` or `\Deleted`. Only matching headers are fetched, in batches. Bodies stay lazy. Use `$message->removeFlag('\Flagged')` to put a message back on the list.
+
+`addFlag()` and `removeFlag()` accept `\Flagged` and `\Deleted` in any letter case and leave other flags alone. A successful command can still leave the flags unchanged. When the result matters, read it back from the server with `getFlags()`. Each call returns a fresh list, including keywords, or throws `DG\Imap\Exception` if the UID has disappeared or the response is invalid.
+
+```php
+$message->addFlag('\Deleted');
+if (in_array('\Deleted', $message->getFlags(), true)) {
+	$message->addFlag('\Flagged');
+}
+```
+
+Unlike `delete()`, setting `\Deleted` sends no `EXPUNGE` and leaves the object usable. The server or another client may still expunge the message before you can check it.
+
+**Without `UIDPLUS`, a later `delete()` expunges every message marked `\Deleted` in the folder.** The same applies to a move if the server also lacks `MOVE`.
+
+ <!---->
+
 Getting rid of a message
 ========================
 
@@ -166,7 +196,7 @@ Two details worth knowing. Removal happens immediately, not at some later `close
 Testing without a server
 ========================
 
-Point `Message::fromString()` at a raw message and everything except the removal operations and `getUid()` works on it:
+Point `Message::fromString()` at a raw message and everything except flag operations, removal and `getUid()` works on it:
 
 ```php
 $message = DG\Imap\Message::fromString(file_get_contents('tests/invoice.eml'));

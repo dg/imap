@@ -6,8 +6,8 @@ the IMAP protocol in pure PHP (TLS socket + own MIME parser) and does not need t
 and `openssl` extensions, which are enabled by default.
 
 The guiding principle: cover the common "robot mailbox" workflow – connect, list messages,
-inspect headers, download and decode what matches, then delete what was processed or remember
-where it ended – and nothing more.
+inspect headers, download and decode what matches, then flag or delete processed messages
+or remember where it ended – and nothing more.
 
 
 ## What it does
@@ -25,6 +25,16 @@ where it ended – and nothing more.
 - **Reading only new messages**: `Mailbox::getMessages(afterUid: $uid)` lists just the messages
   with a UID above the given one. The caller remembers the highest `Message::getUid()` together
   with `Mailbox::getUidValidity()`, and starts from zero when the latter changes.
+- **Retrying messages**: `Mailbox::getUnflaggedMessages()` uses `UID SEARCH UNFLAGGED`, then
+  fetches matching headers in batches of up to 100 UIDs. It includes seen and deleted messages
+  still in the folder. Marking successes with `\Flagged` keeps older failures eligible for retry.
+- **Flags**: `Message::addFlag()` and `removeFlag()` change only `\Flagged` or `\Deleted`,
+  case-insensitively. Unlike `delete()`, they neither expunge nor invalidate the object.
+  A successful `UID STORE` alone cannot confirm the change. Each `getFlags()` fetches the flags
+  for that UID again, capitalizing system flags (`\Deleted`) and preserving keyword spelling.
+  An empty list means no flags. Missing or invalid data raises `DG\Imap\Exception`.
+  Without `UIDPLUS`, a later `delete()` expunges all messages marked `\Deleted` in the folder.
+  A move has the same side effect if the server also lacks `MOVE`.
 - **Keeping the original**: `Message::getSource()` returns the raw message, headers included,
   ready to be saved as an `.eml` file.
 - **MIME**: the body is split into top-level parts; each part decodes its transfer encoding
@@ -53,7 +63,7 @@ where it ended – and nothing more.
 - **Folders**: `Mailbox::getFolders()` lists them with their attributes. Names are UTF-8 in
   both directions; the modified UTF-7 of the wire is converted at the edge.
 - **Offline processing**: `Message::fromString()` creates a detached message from a raw
-  RFC 5322 string (an `.eml` file). Everything except the removal operations and `getUid()`
+  RFC 5322 string (an `.eml` file). Everything except flag operations, removal and `getUid()`
   works on it, which makes code that processes messages testable without a server.
 
 
@@ -65,8 +75,8 @@ By design – the workflow above does not need it:
   implementation speaks only IMAP).
 - **STARTTLS** (`/tls` flag). Use implicit TLS on port 993 instead.
 - **OAuth 2.0 / XOAUTH2.** Password login only; for Gmail use an app password.
-- **Server-side operations** beyond the above: no `SEARCH`, no creating or deleting folders,
-  no flags other than `\Deleted`, no `APPEND`, no `IDLE`.
+- **Server-side operations** beyond the above: no general search, no creating or deleting folders,
+  no arbitrary flag changes, no `APPEND`, no `IDLE`.
 - **Partial body fetch.** A message body is always downloaded whole (`BODY.PEEK[]`); there is
   no `BODYSTRUCTURE` parsing and no per-part fetch, so a message with a huge attachment is
   transferred entirely even if only a small part is needed. In exchange, the nastiest part
@@ -98,5 +108,3 @@ Known assumptions, fine on Gmail and mainstream servers:
 - **Per-part fetch** (`BODYSTRUCTURE` + `BODY.PEEK[n]`), if bandwidth on large attachments
   ever becomes a problem.
 - **STARTTLS**, if a server without implicit TLS ever needs to be supported.
-- **Search and flags API** (`SEARCH`, `\Seen`, ...), if a workflow other than
-  "process and delete" or "read what is new" appears.

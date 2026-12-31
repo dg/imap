@@ -8,7 +8,7 @@ It is my fervent wish that this file guide every AI coding agent working with co
 
 Since 2.0 the library no longer depends on the unmaintained `imap` extension that PHP 8.4 unbundled. The reading API (`Mailbox` → `Message` → `MessagePart`) is unchanged from 1.x, including the c-client mailbox syntax `{imap.gmail.com:993/imap/ssl}`; what a message can do with itself grew — see the section on getting rid of a message.
 
-The scope is deliberately narrow: connect, list, read, and get rid of a message. What is in and what is out — plus ideas for later — is written down in [`docs/capabilities.md`](docs/capabilities.md). **Read it before adding a feature**; most of the obvious gaps (POP3, STARTTLS, OAuth, `SEARCH`, per-part fetch) are omissions by choice, not oversights.
+The scope is deliberately narrow: connect, list, read, flag, and get rid of a message. What is in and what is out — plus ideas for later — is written down in [`docs/capabilities.md`](docs/capabilities.md). **Read it before adding a feature**; most of the obvious gaps (POP3, STARTTLS, OAuth, general search, per-part fetch) are omissions by choice, not oversights.
 
 ## Commands
 
@@ -34,11 +34,11 @@ Two layers. The public chain `Mailbox` → `Message` → `MessagePart` is what c
 
 Public classes:
 
-- **`Mailbox`** — parses the c-client spec in the constructor (so a bad spec fails immediately, before any I/O), then connects lazily: `getMessages()` calls `connect()` itself if needed. One `UID FETCH 1:*` retrieves the UID and Subject/From/Date of every message; there is no paging or search. `getMessages(afterUid: $uid)` fetches `$uid+1:*` instead and drops UIDs not above `$uid`, because `n:*` always includes the last message, even when n is above its UID. Always write `getMessages(afterUid: …)` with the named argument, in docs and tests alike: more filters may come, and a bare number reads as a limit. The UIDVALIDITY from the `SELECT` response is kept for `getUidValidity()`, so a caller can remember where it ended; a server that sends none fails only there, not in `connect()`. It also owns everything folder-shaped: `getFolders()`, `getSpecialFolder()`, and the `@internal` `deleteMessage()`/`moveMessage()` that `Message` delegates to — a message knows its UID, the mailbox knows the server.
+- **`Mailbox`** — parses the c-client spec in the constructor (so a bad spec fails immediately, before any I/O), then connects lazily: `getMessages()` calls `connect()` itself if needed. One `UID FETCH 1:*` retrieves the UID and Subject/From/Date of every message; there is no paging. `getMessages(afterUid: $uid)` fetches `$uid+1:*` instead and drops UIDs not above `$uid`, because `n:*` always includes the last message, even when n is above its UID. Always write `getMessages(afterUid: …)` with the named argument, in docs and tests alike: more filters may come, and a bare number reads as a limit. The UIDVALIDITY from the `SELECT` response is kept for `getUidValidity()`, so a caller can remember where it ended; a server that sends none fails only there, not in `connect()`. It also owns everything folder-shaped: `getFolders()`, `getSpecialFolder()`, and the `@internal` `deleteMessage()`/`moveMessage()` that `Message` delegates to — a message knows its UID, the mailbox knows the server.
 - **`Message`** — holds a UID and the overview headers. Bodies are fetched **lazily**: the first `countParts()`, `getPart()`, `getParts()`, `getContents()` or `getSource()` issues `UID FETCH <uid> (BODY.PEEK[])` and caches the result. Messages whose headers do not match the caller's criteria are therefore never downloaded — worth preserving, since attachments run to megabytes.
 - **`MessagePart`** — a raw part; it parses its own headers on construction and decodes content on read (quoted-printable / base64 per `Content-Transfer-Encoding`; a `text/*` part is then converted from its `CHARSET` parameter to UTF-8, and falls back to the undecoded bytes when the charset is unknown — a charset wrongly declared on a binary attachment is ignored).
 
-`Message::fromString()` builds a detached message from a raw RFC 5322 string (an `.eml` file). Everything except the removal operations and `getUid()` works on it. This is how the MIME half is tested without a server, and how the code that consumes this library tests itself.
+`Message::fromString()` builds a detached message from a raw RFC 5322 string (an `.eml` file). Everything except flag operations, removal and `getUid()` works on it. This is how the MIME half is tested without a server, and how the code that consumes this library tests itself.
 
 ### The protocol layer
 
@@ -66,9 +66,15 @@ The parser is deliberately tolerant, and the tests pin these against messages fr
 - A missing, empty or malformed `Date` header — `getDate()` returns `null` instead of guessing "now". The empty case is the trap: `new DateTimeImmutable('')` is *now*, not an error, so an `isset()` check alone is not enough.
 - An illegal byte inside a text part. The conversion is retried with `iconv(…, 'UTF-8//IGNORE', …)` and falls back to the undecoded bytes if that fails too, so one bad byte never costs the whole part. **How much the retry salvages is not portable:** libiconv drops the offending bytes, glibc can refuse even in IGNORE mode, so a test must never pin the exact output for such input. mbstring is not the way out either, it knows neither `windows-1250` nor `cp852`, both of which arrive in real mail here.
 
+### Search and flags
+
+`Mailbox::getUnflaggedMessages()` uses `UID SEARCH UNFLAGGED` independently of `\Seen`, `\Deleted` and any saved UID. Validate the entire result before fetching headers in batches. A bare `* SEARCH` means no hits. Missing or malformed search data is an error. Reuse the overview parser and ignore unrelated UIDs and messages that disappeared between commands.
+
+`Message::addFlag()` and `removeFlag()` accept only `\Flagged` and `\Deleted` and never expunge or invalidate the message. Keep the session checks in `requireMailbox()` and the protocol in `Mailbox`. A tagged OK does not prove a change. Every `getFlags()` must query the exact UID again and distinguish an empty list from a missing or invalid response.
+
 ### Getting rid of a message
 
-Body fetches pass `BODY.PEEK[]`, so reading a message never sets `\Seen`. Removing one is the only destructive thing the library does, and it offers four operations because IMAP itself is ambiguous here:
+Body fetches pass `BODY.PEEK[]`, so reading a message never sets `\Seen`. The library offers four operations because IMAP itself is ambiguous here:
 
 | Method | Wire | What it guarantees |
 |---|---|---|
@@ -98,7 +104,7 @@ Using a `Connection` after `disconnect()` throws `Exception: Connection is close
 
 ## Testing
 
-Nette Tester with `.phpt` files in `tests/`. `bootstrap.php` enables `test()` and holds the two helpers every test leans on: `crlf()`, which turns a heredoc-written message into the CRLF line endings mail travels with, and `scriptedConnection()`, which returns a `Connection` reading from a canned server dialogue together with the server end of the socket. The server ends live in a static registry inside it; without one they are garbage collected and the socket closes mid-test.
+Nette Tester with `.phpt` files in `tests/`. `bootstrap.php` enables `test()` and holds the shared helpers: `crlf()`, which turns a heredoc-written message into the CRLF line endings mail travels with, and `scriptedConnection()`, which returns a `Connection` reading from a canned server dialogue together with the server end of the socket. The server ends live in a static registry inside it; without one they are garbage collected and the socket closes mid-test. Use `scriptedMailbox()` to inject such a connection and `sentCommands()` to check what the client sent.
 
 Coverage is real and offline — a live mailbox is needed for almost nothing and only `connect.phpt` touches the internet.
 
